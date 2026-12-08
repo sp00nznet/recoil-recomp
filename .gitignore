@@ -1,6 +1,34 @@
-# Game data — never commit (copyrighted)
+# Build output
+build/
+build-*/
+out/
+cmake-build-*/
+*.obj
+*.o
+*.lib
+*.pdb
+*.ilk
+*.exp
+
+# IDE
+.vs/
+.vscode/
+*.user
+
+# Python
+__pycache__/
+*.pyc
+
+# --- Original game files: NOT redistributed in this repo ---
+# Recoil (c) 1999 Zipper Interactive / Virgin Interactive.
+# Bring your own copy; it goes in game/.
+game/
+disc_image/
+game_files/
 *.exe
+*.EXE
 *.dll
+*.DLL
 *.bin
 *.cue
 *.cab
@@ -8,28 +36,30 @@
 *.iso
 *.mdf
 *.mds
-disc_image/
-game_files/
-analysis/*.exe
+*.zbd
+*.avi
+*.zip
+*.7z
 
-# Generated (regenerable from Recoil.exe + run_pipeline.py)
+# Derived from the game binary, never committed (REPO_RULES section 3): the
+# generated C, the function catalog, analysis, run logs and grabs.
 src/recomp/gen/
-
-# IDA databases
+work/
+analysis/
+config/
+scratch/
 *.i64
 *.id0
 *.id1
 *.id2
 *.nam
 *.til
-
-# Build / python
-build/
-*.obj
-*.o
-__pycache__/
-*.pyc
+*.bmp
+*.wav
+*.log
+*.mp4
 
 # OS
 Thumbs.db
+Desktop.ini
 .DS_Store

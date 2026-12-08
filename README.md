@@ -1,97 +1,74 @@
 # Recoil — Static Recompilation
 
-A static recompilation of **Recoil** (1999, developed by Zipper Interactive, published by Virgin Interactive),
-targeting modern Windows with native x86 execution.
+A static recompilation of **Recoil** (1999, Zipper Interactive, published by
+Virgin Interactive) to a native 32-bit Windows program, on
+[pcrecomp](https://github.com/sp00nznet/pcrecomp)'s `native32` runtime.
 
-Recoil is a vehicular-combat game on the Zipper Interactive **GameZ/GOS engine** —
-the same engine as **MechWarrior 3** (1999) and **Crimson Skies** (2000). This is the
-third project in that engine family; tooling and engine structures carry across all
-three.
+Recoil is a hover-tank game on Zipper's **GameZ/GOS engine**, the engine of
+MechWarrior 3 (1999) and Crimson Skies (2000). The three recomps share what
+they learn about it.
 
-## Why this game
+## Status: **early bring-up. The whole game lifts, builds and boots to its front end.**
 
-- **Shared GOS engine.** Function-discovery approach, runtime bridges, and engine
-  internals are common with MechWarrior 3 and Crimson Skies.
-- **Clean binary.** `Recoil.exe` is **not** SafeDisc-protected — analyzes directly
-  (no runtime memory dump needed).
-- **VC6 / MFC.** Visual C++ 6.0 + MFC42, so IDA FLIRT names a chunk of the library
-  surface automatically.
+| Step | State |
+|---|---|
+| Catalog (pcrecomp `rtti.py` + `disasm32`, no IDA) | 6,850 functions, 95.3% of `.text` |
+| Lift (pcrecomp `drive32`) | 4,549 bodies + 2,301 alias stubs, **0 errors**, 0 unimplemented instructions |
+| Build (clang-cl or MSVC, x86) | links; `recoil.exe` maps and binds `Recoil.exe`, 0 unresolved imports |
+| Run | CRT, MFC `AfxWinMain`, the engine's init and its MFC front end (splash, Game/Campaigns/Options/Help menus) |
+| Next | the game's video device: its default "Software - GameZ" at 320x240 fails on a modern display; the Direct3D path goes on pcrecomp's shared Direct3D 6 layer (`runtime/gpu3d/d3d6.c`) |
 
-## Project status
+Only the Direct3D build of the game is used. The disc also carries a 3Dfx
+Glide build (`3Dfx\recoil.exe`); it is not lifted.
 
-| Phase | Status | Description |
-|-------|--------|-------------|
-| **Phase 0** | **Complete** | Disc extraction (BIN/CUE→ISO, InstallShield cab), triage, **IDA-seeded discovery** |
-| **Phase 1** | **Complete** | x86→C code generation — **3,490 functions, 0 lift errors**, 321K lines |
-| **Phase 2** | **Complete** | Compilation — **all 8 translation units compile** (MSVC x86, 0 errors) |
-| Phase 3 | Pending | Executable link: Win32/MFC42 runtime, register/memory model, import bridges |
-| Phase 3+ | Pending | Win32/DirectX HAL, GOS engine abstraction, asset loading, gameplay |
+## What is not in this repo
 
-## Binary
+No game files. Recoil is (c) 1999 Zipper Interactive / Virgin Interactive.
+`Recoil.exe`, its data and anything derived from them (the function catalog,
+the lifted C in `src/recomp/gen/`) stay on your machine, built from your own
+copy of the game.
 
-| Property | Value |
-|----------|-------|
-| **Target** | `Recoil.exe` (1.21 MB) |
-| **Compiler** | Visual C++ 6.0 + MFC42 |
-| **Architecture** | x86-32, PE32, image base `0x00400000` |
-| **Code (.text)** | `0x00401000` – `0x004C3000` (~795 KB) |
-| **DRM** | none (clean) |
+## Getting Started
 
-## Phase 0: IDA-seeded discovery
-
-Function discovery was bootstrapped with **IDA Pro 9.1**, which follows **vtables** —
-so virtual methods reached only through a vtable pointer are captured from the start
-(the call-graph discovery used on the sister project Crimson Skies missed ~770 of those).
-
-| Artifact | Value |
-|----------|-------|
-| `config/functions.json` | **3,490** functions |
-| `config/ida_names.txt` | **252** FLIRT-identified names |
-| `analysis/vtables.json` | **166** vtables → **517** virtual methods (all in functions.json) |
-
-## Phase 1: x86 → C code generation
-
-`run_pipeline.py` lifts every function via the shared `pcrecomp` lifter, seeding
-entries from the IDA list:
-
-| Result | Value |
-|--------|-------|
-| Functions lifted | **3,490** |
-| Lift errors | **0** |
-| Output | 321,121 lines of C, 16.7 MB |
-
-The generated `src/recomp/gen/` is **not committed**. Lifted C is a derivative work
-of `Recoil.exe`, so it is generated locally from your own copy of the game. The
-function list (`config/functions.json`, addresses only) is what makes it
-reproducible. Same lifter / `recomp_types.h` as the Crimson Skies project, which
-already compiles cleanly.
-
-## Build
-
-Requires Python 3.11 with `capstone`, CMake 3.20+ and MSVC (32-bit target).
+You need your own Recoil CD (or an image of it) installed or unpacked into
+`game/` (the folder holding `Recoil.exe`, `zbd\`, `maps\` and `video\`),
+Python 3 with `capstone` and `pefile`, CMake, Ninja and Visual Studio 2022
+(or the Build Tools) with the C++ x86 tools, and a pcrecomp checkout beside
+this one (`../pcrecomp`, or set `PCRECOMP`).
 
 ```
-copy <your install>\Recoil.exe analysis\Recoil.exe   # gitignored, never committed
-py -3.11 run_pipeline.py                              # -> src/recomp/gen/recomp_*.c
-cmake -B build -A Win32
-cmake --build build
+py -3 tools/catalog.py        # work/functions.json, from game/Recoil.exe
+py -3 run_lift.py             # src/recomp/gen/
+build.cmd                     # build/recoil.exe
+build\recoil.exe              # dry run: map and bind, no window
+build\recoil.exe --run        # play
 ```
 
-Today that builds the lifted code as a static library. There is no executable
-yet; linking one is Phase 3.
+On the netlab farm, `tools/farm.sh` builds in the `recoil` slot,
+`tools/lift.sh` catalogs and lifts on the builder, and `tools/vm.sh` runs the
+build on a test VM (muted; `DESKTOP=1` for the VM's desktop, where Direct3D
+has an adapter).
 
-## Toolkit
+## Usage
 
-The lifter and PE analysis come from [pcrecomp](https://github.com/sp00nznet/pcrecomp),
-the family's shared recompilation toolkit. `tools/pcrecomp/` is a **vendored
-snapshot** taken when this project started (May 2026). It is not kept in sync, and
-upstream pcrecomp has moved well past it. Treat upstream as the reference.
+```
+recoil [--run] [--headless] [--game DIR] [--watchdog S] [--shot S FILE.bmp]
+       [--key DIK@S[+MS]] [--click X,Y@S] [--command ID@S] [--native-trace] [--callbacks]
+```
 
-## Disc note
-The source is a BIN/CUE (Mode2/2352). Converted to ISO with `mdf2iso.py`; the game
-files live in an **InstallShield v5** `data1.cab` (header embedded), extracted with
-`pcrecomp/tools/assets/isextract.py`. Game data is **not** in this repo — supply your
-own legally-obtained copy.
+`--command` posts a front-end menu command (Game > Start is 104), `--shot`
+saves a frame (the presented one, or the screen), `--headless` runs on a
+desktop of its own that is never shown.
+
+## How it works
+
+`src/runtime/host.c` maps `Recoil.exe` at its own base inside a 32-bit host
+linked at 0x60000000, binds its imports to the real Windows, DirectX and the
+game's own MFC42 and MSVCP50, and runs every guest function as lifted C. What
+it adds for this game: the guest's module name and command line, the CD check
+answered by the game folder, DirectInput's instance handle, the Indeo 5 codec
+registered for the process, and `freopen` of stdout/stderr kept on the host's
+log (the engine reopens both as `recoil.out`/`recoil.err`).
 
 ## License
 
