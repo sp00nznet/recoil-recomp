@@ -13,6 +13,7 @@
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <objbase.h>
 #include <vfw.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,7 @@
 #include "recomp_trace.h"
 #include "gpu3d/gpu3d.h"
 #include "gpu3d/d3d6.h"
+#include "present/present.h"
 
 extern const uint32_t recoil_entry_va;      /* recomp_dispatch.c */
 
@@ -193,73 +195,66 @@ static void shim_freopen(void) {
 }
 
 /* DirectDrawCreate through native32's own (which fixes up the objects), then
- * the game's Direct3D 6 goes to pcrecomp's d3d6 and is drawn by gpu3d on
- * Direct3D 11 (the MechWarrior 3 host's hookup). The engine fetches it with
- * GetProcAddress too, and native32 hands it this shim there as well. */
-typedef HRESULT (WINAPI *setmode2_t)(void*, DWORD, DWORD, DWORD, DWORD, DWORD);
-static setmode2_t g_setmode2;
-
-/* The engine makes a surface, QIs it for IDirectDrawSurface3, releases the
- * first interface and takes that Release's count as its error code (0 under
- * DirectX 5, where each interface counted alone). With Windows' 16-bit
- * display mitigation (DWM8And16BitMitigation, which Windows' compatibility
- * assistant gives the exe after its first refused 640x480x16, and which lets
- * that mode be set) the interfaces count together and the answer is 1:
- * "Failed to initalize video device". The shim gives surfaces vtables of
- * their own and re-hooks CreateSurface on every QueryInterface, so no vtable
- * patch holds: that function's native calls (sub_004A08F0, zvid_dd.c's
- * make-a-surface) come through recomp_lookup_manual here, and the one that is
- * its surface's Release (slot 2) answers 0. The others go on as usual. */
-#define MAKE_SURFACE_VA 0x004A08F0u
-static uint32_t g_make_surface_call;
-static void hook_make_surface_call(void) {
-    uint32_t va = g_make_surface_call;
-    void* self = (void*)(uintptr_t)ARG(0);
-    if (self && va == (uint32_t)(uintptr_t)(*(void***)self)[2]) {
-        ((ULONG (WINAPI *)(void*))(uintptr_t)va)(self);
-        RET(0, 1);
-        return;
-    }
-    recomp_lookup_import(va)();   /* native32's bridge to va */
-}
-
-/* IDirectDraw2::SetDisplayMode: the engine asks for 640x480x16 with a refresh
- * rate and flags today's DirectDraw refuses (E_NOTIMPL, which it reports as
- * DDERR_UNSUPPORTED: "Failed to initalize video device"). Asked again with
- * the defaults. */
-static HRESULT WINAPI setmode2(void* dd, DWORD w, DWORD h, DWORD bpp, DWORD hz, DWORD flags) {
-    HRESULT hr = g_setmode2(dd, w, h, bpp, hz, flags);
-    wd_print("[ddraw] SetDisplayMode(%lu, %lu, %lu, %lu Hz, flags %lX): %08lX\n", w, h, bpp, hz, flags, hr);
-    if (hr && (hz || flags)) {
-        HRESULT hr2 = g_setmode2(dd, w, h, bpp, 0, 0);
-        wd_print("[ddraw] SetDisplayMode(%lu, %lu, %lu, %lu Hz, flags %lX): %08lX; with 0, 0: %08lX\n",
-                 w, h, bpp, hz, flags, hr, hr2);
-        hr = hr2;
-    }
-    return hr;
-}
-
+ * pcrecomp's d3d6: the engine's IDirectDraw2 and IDirect3D2 are drawn by
+ * gpu3d on Direct3D 11, its 640x480x16 full screen kept in the window. */
 static void shim_DirectDrawCreate(void) {
     uint32_t out = ARG(1);
     native32_shim("DirectDrawCreate")();
-    wd_print("[host] DirectDrawCreate: %08X\n", g_eax);
-    if (g_eax || !out || !MEM32(out)) return;
-    void* dd = (void*)(uintptr_t)MEM32(out);
-    if (!g_setmode2) {                      /* IDirectDraw2's vtable is shared: patch it once */
-        static const GUID iid_dd2 = { 0xB3A6F3E0, 0x2B43, 0x11CF, { 0xA2, 0xDE, 0x00, 0xAA, 0x00, 0xB9, 0x33, 0x56 } };
-        void** dd2 = NULL;
-        typedef HRESULT (WINAPI *qi_t)(void*, const GUID*, void**);
-        if (((qi_t)(*(void***)dd)[0])(dd, &iid_dd2, (void**)&dd2) == 0 && dd2) {
-            void** slot = &(*(void***)dd2)[21];
-            g_setmode2 = (setmode2_t)*slot;
-            DWORD old;
-            VirtualProtect(slot, 4, PAGE_READWRITE, &old);
-            *slot = (void*)setmode2;
-            VirtualProtect(slot, 4, old, &old);
-            ((ULONG (WINAPI *)(void*))(*(void***)dd2)[2])(dd2);
-        }
-    }
-    d3d6_attach(dd);
+    if (!g_eax && out && MEM32(out)) d3d6_attach((void*)(uintptr_t)MEM32(out));
+}
+
+/* ---- the window: pcrecomp's presenter ------------------------------------
+ * d3d6 keeps the game's full screen in its own window (d3d6_window, from its
+ * SetCooperativeLevel). At the game's next PeekMessage, on its thread, the
+ * window goes to present_attach: resizable, F10's menu, F11 and Alt+Enter,
+ * its place and size in recoil.ini. gpu3d draws into it at its size, and
+ * ours, under the presenter's procedure, tells d3d6 when the size changed.
+ * --classic leaves the window as the game made it (MechWarrior 3's host). */
+present_hooks present_title = { .name = "Recoil", .section = "recoil" };
+static WNDPROC g_game_proc;
+static int g_classic;
+static LRESULT CALLBACK host_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    if ((m == WM_SIZE && wp != SIZE_MINIMIZED) ||
+        (m == WM_WINDOWPOSCHANGED && !(((WINDOWPOS*)lp)->flags & SWP_NOSIZE) && !IsIconic(h)))
+        d3d6_resized();
+    if (m == WM_ERASEBKGND) return 1;   /* the swap chain covers it */
+    return CallWindowProcA(g_game_proc, h, m, wp, lp);
+}
+static void attach_window(void) {
+    static int done;
+    HWND w = (HWND)d3d6_window();
+    if (done || !w || g_classic) return;
+    done = 1;
+    RECT wa, r;   /* the first size: 4:3 at 85% of the work area's height (then the ini's) */
+    SystemParametersInfoA(SPI_GETWORKAREA, 0, &wa, 0);
+    int ch = (wa.bottom - wa.top) * 85 / 100;
+    SetRect(&r, 0, 0, ch * 4 / 3, ch);
+    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    SetWindowPos(w, HWND_NOTOPMOST, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE);
+    g_game_proc = (WNDPROC)SetWindowLongPtrA(w, GWLP_WNDPROC, (LONG_PTR)host_wndproc);
+    present_attach(w);
+    g_gpu3d.vsync = g_present.vsync;
+    GetClientRect(w, &r);
+    fprintf(stderr, "[host] the window: %dx%d (F10 settings, F11 fullscreen)\n", (int)r.right, (int)r.bottom);
+}
+static void shim_PeekMessageA(void) {
+    attach_window();
+    RET(PeekMessageA((LPMSG)(uintptr_t)ARG(0), (HWND)(uintptr_t)ARG(1), ARG(2), ARG(3), ARG(4)), 5);
+}
+
+void shim_DirectSoundCreate(void);   /* sound.c: --wav */
+void sound_tap(const char* path);
+void sound_ds(void* ds);
+
+/* The engine makes its DirectSound with CoCreateInstance(CLSID_DirectSound)
+ * (the movies use DirectSoundCreate): the --wav tap goes on that one too. */
+static void shim_CoCreateInstance(void) {
+    static const GUID clsid_ds = { 0x47D4D946, 0x62E8, 0x11CF, { 0x93, 0xBC, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
+    const GUID* clsid = (const GUID*)(uintptr_t)ARG(0);
+    void** out = (void**)(uintptr_t)ARG(4);
+    HRESULT hr = CoCreateInstance(clsid, (LPUNKNOWN)(uintptr_t)ARG(1), ARG(2), (const IID*)(uintptr_t)ARG(3), out);
+    if (hr == S_OK && out && clsid && !memcmp(clsid, &clsid_ds, sizeof(GUID))) sound_ds(*out);
+    RET(hr, 5);
 }
 
 /* The settings are read from HKCU and HKLM\SOFTWARE\Zipper\RECOIL\1.0, and
@@ -288,6 +283,9 @@ static void shim_RegCreateKeyExA(void) {
 
 static native32_shim_t g_shims[] = {
     { "GetProcAddress", shim_GetProcAddress },
+    { "PeekMessageA", shim_PeekMessageA },
+    { "DSOUND.dll#1", shim_DirectSoundCreate },
+    { "CoCreateInstance", shim_CoCreateInstance },
     { "RegOpenKeyExA", shim_RegOpenKeyExA },
     { "RegCreateKeyExA", shim_RegCreateKeyExA },
     { "DirectDrawCreate", shim_DirectDrawCreate },
@@ -545,21 +543,7 @@ static int add_input(const char* s, int kind) {
 
 /* ------------------------------------------------------------ reports */
 
-/* The guest's call of IDirectDraw2::SetDisplayMode, wherever its vtable
- * pointer came from: setmode2() with the guest's arguments (stdcall, 6). */
-static void hook_setmode2(void) {
-    HRESULT hr = setmode2((void*)(uintptr_t)ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5));
-    RET((uint32_t)hr, 6);
-}
-
-recomp_func_t recomp_lookup_manual(uint32_t va) {
-    if (va && va == (uint32_t)(uintptr_t)g_setmode2) return hook_setmode2;
-    if (g_cur_func == MAKE_SURFACE_VA && va >= 0x10000u && !native32_in_guest(va)) {
-        g_make_surface_call = va;
-        return hook_make_surface_call;
-    }
-    return NULL;
-}
+recomp_func_t recomp_lookup_manual(uint32_t va) { (void)va; return NULL; }
 
 /* Added after native32's own handler, so callbacks are resolved first and
  * only real faults get here. */
@@ -666,6 +650,7 @@ int main(int argc, char** argv) {
     /* A handle of its own for the log: the run loses stderr's (wd_print). */
     DuplicateHandle(GetCurrentProcess(), GetStdHandle(STD_ERROR_HANDLE), GetCurrentProcess(), &g_wd_err, 0, FALSE,
                     DUPLICATE_SAME_ACCESS);
+    present_load_settings();   /* recoil.ini beside the program; the command line wins */
     for (int i = 1; i < argc; i++) {
         int n = recomp_trace_arg(argc, argv, i);
         if (n) { i += n - 1; continue; }
@@ -682,7 +667,9 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--command") && i + 1 < argc && add_input(argv[++i], IN_COMMAND)) ;
         else if (!strcmp(argv[i], "--native-trace")) native32_trace_native = 1;
         else if (!strcmp(argv[i], "--d3d6-log")) g_d3d6.log = 1;
-        else if (!strcmp(argv[i], "--classic")) g_d3d6.gpu = 0;   /* the real Direct3D draws; gpu3d presents */
+        else if (!strcmp(argv[i], "--classic")) g_d3d6.gpu = 0, g_classic = 1;   /* Windows' own DirectDraw and Direct3D */
+        else if (!strcmp(argv[i], "--wav") && i + 1 < argc) sound_tap(argv[++i]);
+        else if (present_arg(argc, argv, &i)) continue;   /* --fullscreen, --windowed, --vsync 0|1, --no-pad */
         else if (!strcmp(argv[i], "--set") && i + 1 < argc) set_option(argv[++i]);
         else if (!strcmp(argv[i], "--activate") && i + 1 < argc) {
             char s[32];
@@ -693,7 +680,8 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--callbacks")) native32_trace_callbacks = 1;
         else {
             printf("usage: recoil [--run] [--headless] [--game DIR] [--watchdog S] [--shot S FILE.bmp]\n"
-                   "              [--key DIK@S[+MS]] [--click X,Y@S] [--command ID@S] [--native-trace] [--callbacks]\n"
+                   "              [--key DIK@S[+MS]] [--click X,Y@S] [--command ID@S] [--activate S] [--set NAME=N]\n"
+                   "              [--d3d6-log] [--wav FILE] [--classic] [--fullscreen] [--native-trace] [--callbacks]\n"
                    "  without --run: map and bind Recoil.exe, then stop (no window)\n");
             recomp_trace_help();
             return argv[i][1] == 'h' || argv[i][2] == 'h' ? 0 : 1;
@@ -708,6 +696,7 @@ int main(int argc, char** argv) {
      * the install folder on Windows 98. */
     SetDllDirectoryA(g_game);
     native32_init();
+    if (!g_classic) present_dpi_aware();
     native32_allow_heap_code();       /* Direct3D's software rasteriser builds its spans in the heap */
     native32_on_present(on_present);
     install_indeo();

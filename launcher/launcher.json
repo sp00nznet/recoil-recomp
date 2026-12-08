@@ -1,0 +1,17 @@
+{
+  "title": "Recoil",
+  "repo": "sp00nznet/recoil-recomp",
+  "accent": "#b0452c",
+  "note": {
+    "windows": "Choose your Recoil CD, a folder holding its .cue/.bin or .iso image, or an installed copy. The first build takes 15 to 40 minutes and about 3 GB. Python and the Visual Studio Build Tools are installed if they are missing; the Build Tools are about 3 GB, and Windows asks for permission once."
+  },
+  "game": {
+    "name": "Recoil (CD)",
+    "files": ["data1.cab|*.cue|*.iso|Recoil.exe"]
+  },
+  "sources": [{ "repo": "sp00nznet/pcrecomp", "ref": "main", "dir": "pcrecomp" }],
+  "setup": {
+    "windows": ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools\\setup.ps1", "-Yes", "-GameDir", "{game}"]
+  },
+  "play": "Recoil.lnk"
+}

@@ -26,6 +26,7 @@ include(${PCRECOMP}/cmake/pcrecomp_gen.cmake)
 
 add_executable(recoil
   src/runtime/host.c
+  src/runtime/sound.c
   ${PCRECOMP}/runtime/native32/native32.c
   ${PCRECOMP}/runtime/recomp32/image_loader.c
   ${PCRECOMP}/runtime/recomp32/recomp_trace.c
@@ -47,6 +48,8 @@ set_source_files_properties(src/runtime/host.c PROPERTIES COMPILE_OPTIONS "/W3")
 # Direct3D 6 on Direct3D 11 (pcrecomp gpu3d/d3d6): WARP on a VM, any GPU.
 include(${PCRECOMP}/cmake/pcrecomp_gpu3d.cmake)
 pcrecomp_gpu3d(recoil)
+include(${PCRECOMP}/cmake/pcrecomp_present.cmake)
+pcrecomp_present(recoil)         # the window: F10, F11, the ini, the pad
 target_link_libraries(recoil PRIVATE user32 gdi32 kernel32 advapi32 vfw32 winmm ole32)
 
 option(RECOIL_TRACE "record a ring buffer of lifted function entries" OFF)
