@@ -140,18 +140,6 @@ static void shim_GetDriveTypeA(void) {
     RET(root && !_stricmp(root, g_game) ? DRIVE_CDROM : GetDriveTypeA(root), 1);
 }
 
-/* DirectInputCreateA validates hinst as a loaded module; the guest passes
- * 0x00400000 (mapped, not loaded) and gets DIERR_INVALIDPARAM, so no keyboard
- * or mouse (Crimson Skies found it). Hand it this host's module instead. */
-static void shim_DirectInputCreateA(void) {
-    typedef HRESULT(WINAPI * create_t)(HINSTANCE, DWORD, void*, void*);
-    static create_t real;
-    if (!real) real = (create_t)GetProcAddress(LoadLibraryA("dinput.dll"), "DirectInputCreateA");
-    uint32_t h = ARG(0);
-    HINSTANCE hi = h == RECOIL_BASE ? GetModuleHandleA(NULL) : (HINSTANCE)(uintptr_t)h;
-    RET(real(hi, ARG(1), (void*)(uintptr_t)ARG(2), (void*)(uintptr_t)ARG(3)), 4);
-}
-
 /* Failed opens, logged: missing game data shows up as a null deref much
  * later otherwise. */
 static void shim_CreateFileA(void) {
@@ -202,6 +190,30 @@ static int g_mode32;
 typedef HRESULT (WINAPI *setmode2_t)(void*, DWORD, DWORD, DWORD, DWORD, DWORD);
 static setmode2_t g_setmode2;
 
+/* The engine makes a surface, QIs it for IDirectDrawSurface3, releases the
+ * first interface and takes that Release's count as its error code (0 under
+ * DirectX 5, where each interface counted alone). With Windows' 16-bit
+ * display mitigation (DWM8And16BitMitigation, which Windows' compatibility
+ * assistant gives the exe after its first refused 640x480x16, and which lets
+ * that mode be set) the interfaces count together and the answer is 1:
+ * "Failed to initalize video device". The shim gives surfaces vtables of
+ * their own and re-hooks CreateSurface on every QueryInterface, so no vtable
+ * patch holds: that function's native calls (sub_004A08F0, zvid_dd.c's
+ * make-a-surface) come through recomp_lookup_manual here, and the one that is
+ * its surface's Release (slot 2) answers 0. The others go on as usual. */
+#define MAKE_SURFACE_VA 0x004A08F0u
+static uint32_t g_make_surface_call;
+static void hook_make_surface_call(void) {
+    uint32_t va = g_make_surface_call;
+    void* self = (void*)(uintptr_t)ARG(0);
+    if (self && va == (uint32_t)(uintptr_t)(*(void***)self)[2]) {
+        ((ULONG (WINAPI *)(void*))(uintptr_t)va)(self);
+        RET(0, 1);
+        return;
+    }
+    recomp_lookup_import(va)();   /* native32's bridge to va */
+}
+
 /* IDirectDraw2::SetDisplayMode: the engine asks for 640x480x16 with a refresh
  * rate and flags today's DirectDraw refuses (E_NOTIMPL, which it reports as
  * DDERR_UNSUPPORTED: "Failed to initalize video device"). Asked again with
@@ -234,8 +246,8 @@ static void shim_DirectDrawCreate(void) {
         typedef HRESULT (WINAPI *qi_t)(void*, const GUID*, void**);
         if (((qi_t)(*(void***)dd)[0])(dd, &iid_dd2, (void**)&dd2) == 0 && dd2) {
             void** slot = &(*(void***)dd2)[21];
-            DWORD old;
             g_setmode2 = (setmode2_t)*slot;
+            DWORD old;
             VirtualProtect(slot, 4, PAGE_READWRITE, &old);
             *slot = (void*)setmode2;
             VirtualProtect(slot, 4, old, &old);
@@ -277,7 +289,6 @@ static native32_shim_t g_shims[] = {
     { "CloseHandle", shim_CloseHandle },
     { "GetLogicalDriveStringsA", shim_GetLogicalDriveStringsA },
     { "GetDriveTypeA", shim_GetDriveTypeA },
-    { "DirectInputCreateA", shim_DirectInputCreateA },
     { "CreateFileA", shim_CreateFileA },
     { "GetModuleHandleA", shim_GetModuleHandleA },
     { "GetModuleFileNameA", shim_GetModuleFileNameA },
@@ -488,6 +499,15 @@ static DWORD WINAPI input_thread(LPVOID unused) {
             wd_print("[command] %d to %p at %lu ms\n", g_input[i].x, (void*)w, GetTickCount() - t0);
         } else {
             LPARAM xy = MAKELPARAM(g_input[i].x, g_input[i].y);
+            /* The game's cursor is DirectInput's (relative): native32's
+             * synthetic mouse goes to the top left corner, then to X,Y. */
+            native32_input_mouse(-4000, -4000, 0);
+            Sleep(150);
+            native32_input_mouse(g_input[i].x, g_input[i].y, 0);
+            Sleep(150);
+            native32_input_button(0, 1);
+            Sleep(150);
+            native32_input_button(0, 0);
             PostMessageA(w, WM_MOUSEMOVE, 0, xy);
             Sleep(100);
             PostMessageA(w, WM_LBUTTONDOWN, MK_LBUTTON, xy);
@@ -528,6 +548,10 @@ static void hook_setmode2(void) {
 
 recomp_func_t recomp_lookup_manual(uint32_t va) {
     if (va && va == (uint32_t)(uintptr_t)g_setmode2) return hook_setmode2;
+    if (g_cur_func == MAKE_SURFACE_VA && va >= 0x10000u && !native32_in_guest(va)) {
+        g_make_surface_call = va;
+        return hook_make_surface_call;
+    }
     return NULL;
 }
 
@@ -708,6 +732,7 @@ int main(int argc, char** argv) {
     if (g_watchdog_s) CloseHandle(CreateThread(NULL, 0, watchdog, NULL, 0, NULL));
     if (g_shots) CloseHandle(CreateThread(NULL, 0, shot_thread, NULL, 0, NULL));
     if (g_ninput) CloseHandle(CreateThread(NULL, 0, input_thread, NULL, 0, NULL));
+    if (g_ninput) native32_input_synthetic(1);   /* the scripted keys and mouse reach DirectInput */
     printf("  entering 0x%08X (%d shots, %d inputs)\n\n", recoil_entry_va, g_shots, g_ninput);
     native32_call_guest(recoil_entry_va, 0, NULL);
     printf("\nentry returned eax=%08X\n", g_eax);
