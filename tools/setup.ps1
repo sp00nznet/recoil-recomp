@@ -143,7 +143,7 @@ $env:PCRECOMP = $Toolkit
 
 # ---------------------------------------------------------------- the game
 Step 2 "Unpacking your Recoil disc into game\"
-if ((Test-Path 'game\Recoil.exe') -and (Test-Path 'gameideo') -and -not $Force) {
+if ((Test-Path 'game\Recoil.exe') -and (Test-Path 'game\video') -and -not $Force) {
   Say "  Already in game\ (skipping)."
 } else {
   $Disc = $Disc.Trim('"', ' ')
@@ -178,18 +178,18 @@ if ((Test-Path 'src\recomp\gen\recomp_dispatch.c') -and -not $Force) { Say "  Al
 else { Run "Lifting" ($pyargs + @('run_lift.py')) }
 
 # ---------------------------------------------------------------- build
-Step 5 "Building buildecoil.exe (10 to 30 minutes)"
+Step 5 "Building build\recoil.exe (10 to 30 minutes)"
 # Always: the build only compiles what changed (seconds when nothing did).
 $env:CMAKE_ARGS = "-DPCRECOMP=$($Toolkit -replace '\\', '/')"
 Run "Compiling" @('cmd', '/c', (Join-Path $Root 'build.cmd'))
-Run "Mapping and binding Recoil.exe" @((Join-Path $Root 'buildecoil.exe'))
+Run "Mapping and binding Recoil.exe" @((Join-Path $Root 'build\recoil.exe'))
 
 # ---------------------------------------------------------------- shortcut
 Step 6 "Making the shortcut"
 $lnk = Join-Path $Root 'Recoil.lnk'
 $sh = New-Object -ComObject WScript.Shell
 $s = $sh.CreateShortcut($lnk)
-$s.TargetPath = Join-Path $Root 'buildecoil.exe'
+$s.TargetPath = Join-Path $Root 'build\recoil.exe'
 $s.Arguments = '--run'
 $s.WorkingDirectory = $Root
 $s.IconLocation = (Join-Path $Root 'game\Recoil.exe') + ',0'
