@@ -8,15 +8,17 @@ Recoil is a hover-tank game on Zipper's **GameZ/GOS engine**, the engine of
 MechWarrior 3 (1999) and Crimson Skies (2000). The three recomps share what
 they learn about it.
 
-## Status: **early bring-up. The whole game lifts, builds and boots to its front end.**
+## Status: **in game. Campaign 1's first mission runs and the tank drives on scripted input.**
 
 | Step | State |
 |---|---|
 | Catalog (pcrecomp `rtti.py` + `disasm32`, no IDA) | 6,850 functions, 95.3% of `.text` |
 | Lift (pcrecomp `drive32`) | 4,549 bodies + 2,301 alias stubs, **0 errors**, 0 unimplemented instructions |
 | Build (clang-cl or MSVC, x86) | links; `recoil.exe` maps and binds `Recoil.exe`, 0 unresolved imports |
-| Run | CRT, MFC `AfxWinMain`, the engine's init and its MFC front end (splash, Game/Campaigns/Options/Help menus) |
-| Next | the game's video device: its default "Software - GameZ" at 320x240 fails on a modern display; the Direct3D path goes on pcrecomp's shared Direct3D 6 layer (`runtime/gpu3d/d3d6.c`) |
+| Front end | the MFC launcher (Game/Campaigns/Options/Help); Game > Start opens the game |
+| Game | intro movie (Indeo 5), main menu, New Game, the Campaign 1 briefing ("Island Storm"), the first mission in 3D at 640x480x16, the tank driving and turning on the arrow keys |
+| Drawing | Windows' own DirectDraw 2 / Direct3D (the engine is DirectX 5-shaped: `IDirectDraw2`), not yet pcrecomp's shared Direct3D 6 layer, which answers `IDirectDraw4`/`IDirect3D3` |
+| Next | the engine's DirectDraw 2 / Direct3D 2 on the shared layer (window, any resolution, no 16-bit display mode); sound unmuted |
 
 Only the Direct3D build of the game is used. The disc also carries a 3Dfx
 Glide build (`3Dfx\recoil.exe`); it is not lifted.
@@ -53,12 +55,26 @@ has an adapter).
 
 ```
 recoil [--run] [--headless] [--game DIR] [--watchdog S] [--shot S FILE.bmp]
-       [--key DIK@S[+MS]] [--click X,Y@S] [--command ID@S] [--native-trace] [--callbacks]
+       [--key DIK@S[+MS]] [--click X,Y@S] [--command ID@S] [--activate S]
+       [--set NAME=N] [--d3d6-log] [--classic] [--native-trace] [--callbacks]
 ```
 
-`--command` posts a front-end menu command (Game > Start is 104), `--shot`
-saves a frame (the presented one, or the screen), `--headless` runs on a
-desktop of its own that is never shown.
+`--command` posts a front-end menu command (Game > Start is 104, 640x480 is
+521, Card 1 is 40050), `--key` presses a DirectInput key (Up arrow 200,
+Escape 1), `--click` moves the game's DirectInput cursor to X,Y (the engine
+scales the mouse by about 1.3: New Game is `273,78`, Start `348,317`),
+`--activate` brings the game's window back to the front, `--set` seeds a
+setting under `HKCU\SOFTWARE\Zipper\RECOIL\1.0`, `--shot` saves a frame
+(the presented one, or the screen), `--headless` runs on a desktop of its
+own that is never shown (Direct3D needs a real desktop).
+
+The first mission, from a fresh start (about 130 s to load on the test VM):
+
+```
+recoil --run --command 521@8 --command 40050@9 --command 104@12 --activate 30
+       --key 1@34+100 --key 1@37+100 --click 273,78@45 --click 348,317@52
+       --key 200@130+8000 --shot 140 drive.bmp
+```
 
 ## How it works
 
@@ -66,9 +82,17 @@ desktop of its own that is never shown.
 linked at 0x60000000, binds its imports to the real Windows, DirectX and the
 game's own MFC42 and MSVCP50, and runs every guest function as lifted C. What
 it adds for this game: the guest's module name and command line, the CD check
-answered by the game folder, DirectInput's instance handle, the Indeo 5 codec
-registered for the process, and `freopen` of stdout/stderr kept on the host's
-log (the engine reopens both as `recoil.out`/`recoil.err`).
+answered by the game folder, the settings key (`HKLM` is the installer's, read
+from `HKCU` here), the Indeo 5 codec registered for the process (with the
+driver messages Windows' VfW leaves out), `freopen` of stdout/stderr kept on
+the host's log (the engine reopens both as `recoil.out`/`recoil.err`), and
+`GetProcAddress` handing the engine native32's DirectDraw and DirectInput.
+
+The 640x480x16 mode: Windows refuses it at first (E_NOTIMPL), then gives the
+exe its 16-bit display mitigation (`DWM8And16BitMitigation`) and sets it from
+then on. Under that shim a surface's interfaces share one reference count, and
+the engine's make-a-surface function takes a Release's count as its error
+code, so the host answers 0 for that one call.
 
 ## License
 

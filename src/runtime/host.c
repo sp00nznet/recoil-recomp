@@ -140,6 +140,16 @@ static void shim_GetDriveTypeA(void) {
     RET(root && !_stricmp(root, g_game) ? DRIVE_CDROM : GetDriveTypeA(root), 1);
 }
 
+/* The engine fetches DirectDrawCreate and DirectInputCreateA with
+ * GetProcAddress (sub_0040C220): it gets the shims an importer gets, so its
+ * DirectInput is native32's (the synthetic keyboard and mouse) and its
+ * DirectDraw goes through d3d6. */
+static void shim_GetProcAddress(void) {
+    const char* name = (const char*)(uintptr_t)ARG(1);
+    uint32_t va = (uintptr_t)name >> 16 ? native32_shim_va(name) : 0;
+    RET(va ? va : (uint32_t)(uintptr_t)GetProcAddress((HMODULE)(uintptr_t)ARG(0), name), 2);
+}
+
 /* Failed opens, logged: missing game data shows up as a null deref much
  * later otherwise. */
 static void shim_CreateFileA(void) {
@@ -186,7 +196,6 @@ static void shim_freopen(void) {
  * the game's Direct3D 6 goes to pcrecomp's d3d6 and is drawn by gpu3d on
  * Direct3D 11 (the MechWarrior 3 host's hookup). The engine fetches it with
  * GetProcAddress too, and native32 hands it this shim there as well. */
-static int g_mode32;
 typedef HRESULT (WINAPI *setmode2_t)(void*, DWORD, DWORD, DWORD, DWORD, DWORD);
 static setmode2_t g_setmode2;
 
@@ -226,10 +235,6 @@ static HRESULT WINAPI setmode2(void* dd, DWORD w, DWORD h, DWORD bpp, DWORD hz, 
         wd_print("[ddraw] SetDisplayMode(%lu, %lu, %lu, %lu Hz, flags %lX): %08lX; with 0, 0: %08lX\n",
                  w, h, bpp, hz, flags, hr, hr2);
         hr = hr2;
-    }
-    if (hr && bpp == 16 && g_mode32) {     /* --mode32 (an experiment): the mode at 32 bpp */
-        hr = g_setmode2(dd, w, h, 32, 0, 0);
-        wd_print("[ddraw] SetDisplayMode at 32 bpp instead: %08lX\n", hr);
     }
     return hr;
 }
@@ -282,6 +287,7 @@ static void shim_RegCreateKeyExA(void) {
 }
 
 static native32_shim_t g_shims[] = {
+    { "GetProcAddress", shim_GetProcAddress },
     { "RegOpenKeyExA", shim_RegOpenKeyExA },
     { "RegCreateKeyExA", shim_RegCreateKeyExA },
     { "DirectDrawCreate", shim_DirectDrawCreate },
@@ -678,7 +684,6 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--d3d6-log")) g_d3d6.log = 1;
         else if (!strcmp(argv[i], "--classic")) g_d3d6.gpu = 0;   /* the real Direct3D draws; gpu3d presents */
         else if (!strcmp(argv[i], "--set") && i + 1 < argc) set_option(argv[++i]);
-        else if (!strcmp(argv[i], "--mode32")) g_mode32 = 1;
         else if (!strcmp(argv[i], "--activate") && i + 1 < argc) {
             char s[32];
             _snprintf(s, sizeof s - 1, "0@%s", argv[++i]);

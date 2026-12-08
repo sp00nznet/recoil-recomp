@@ -20,5 +20,12 @@ The project starts over on pcrecomp `main`.
   `Recoil.exe` through its CRT, MFC and engine init to the front end.
   `--run`, `--headless`, `--game`, `--watchdog` (with the stuck thread's
   stack), `--shot`, `--key`, `--click`, `--command`.
+- In game: the intro movie, main menu, New Game, Campaign 1's briefing and
+  its first mission in 3D, the tank driving on scripted input (`--key`,
+  `--click` on native32's synthetic DirectInput, `--activate`).
+- The settings key (`HKLM` read from `HKCU`, `--set NAME=N`), Indeo 5 with
+  the VfW messages a function driver misses, `GetProcAddress` answered with
+  native32's DirectDraw and DirectInput shims, and the engine's surface
+  helper made to work under Windows' 16-bit display mitigation.
 - `tools/catalog.py`, `run_lift.py`, `build.cmd`, and netlab helpers
   `tools/farm.sh`, `tools/lift.sh`, `tools/vm.sh`, `tools/vmrun.ps1`.
