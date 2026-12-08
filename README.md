@@ -166,7 +166,7 @@ pcrecomp `main` (a23ba8b, #267, or later).
 | Window | pcrecomp's presenter: resizable, F11/Alt+Enter, F10, `recoil.ini`. The 3D is the 640x480 picture scaled: **no Hor+** (see above) |
 | Sound | DirectSound, the game's own mixing. The engine makes its DirectSound with `CoCreateInstance`, and the `--wav` tap holds the front end's and the mission's effects. **Music**: the disc's CD audio tracks, played through MCI; with no disc in a drive they are silent, which is not solved yet |
 | `--classic` | the original path. It needs the 640x480x16 mode, which Windows grants only under its 16-bit compatibility shim; not tested since the move to the shared layer |
-| Setup | proven from a fresh clone on the test VM (see CHANGELOG) |
+| Setup | proven from a fresh clone (9f39433) on the test VM as recomp-launcher runs it (`RECOMP_LAUNCHER=1`, `-Yes`, `-GameDir` a folder holding `RECOIL.CUE`/`.BIN`, Mode 2): Setup cloned pcrecomp `main` (a23ba8b) itself, unpacked the image, catalogued (6,850 functions, 95.3%), lifted (0 errors), built and made the shortcut in about 2.5 minutes, exit 0. That build, run as the shortcut runs it, reaches the main menu, the briefing and the first mission, and drives the tank on the script above (`docs/screenshots/fresh-clone.png`) |
 | Not tried | the later campaigns, multiplayer, a real pad, A3D (`a3dapi.dll`) |
 
 ## What is not in this repo

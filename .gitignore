@@ -63,3 +63,7 @@ scratch/
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# Setup's shortcut
+*.lnk
+setup.log

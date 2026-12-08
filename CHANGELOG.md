@@ -47,6 +47,9 @@ pcrecomp's shared Direct3D layer in a window.
     pcrecomp's `isextract.py`;
   - `setup.sh` (it only says there is no build there yet);
   - `launcher/launcher.json` and the installer workflow.
+  Proven from a fresh clone on the test VM (`RECOMP_LAUNCHER=1`, a folder
+  holding the BIN/CUE, pcrecomp `main` a23ba8b cloned by Setup): exit 0 in
+  about 2.5 minutes. That build reaches the first mission and drives.
 - netlab helpers: `tools/farm.sh`, `tools/lift.sh`, `tools/vm.sh` (`VM` names
   the test VM), `tools/vmrun.ps1`.
 
