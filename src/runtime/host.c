@@ -22,6 +22,8 @@
 
 #include "native32.h"
 #include "recomp_trace.h"
+#include "gpu3d/gpu3d.h"
+#include "gpu3d/d3d6.h"
 
 extern const uint32_t recoil_entry_va;      /* recomp_dispatch.c */
 
@@ -192,7 +194,85 @@ static void shim_freopen(void) {
     RET((uintptr_t)real(path, (const char*)(uintptr_t)ARG(1), (FILE*)stream), 0);
 }
 
+/* DirectDrawCreate through native32's own (which fixes up the objects), then
+ * the game's Direct3D 6 goes to pcrecomp's d3d6 and is drawn by gpu3d on
+ * Direct3D 11 (the MechWarrior 3 host's hookup). The engine fetches it with
+ * GetProcAddress too, and native32 hands it this shim there as well. */
+static int g_mode32;
+typedef HRESULT (WINAPI *setmode2_t)(void*, DWORD, DWORD, DWORD, DWORD, DWORD);
+static setmode2_t g_setmode2;
+
+/* IDirectDraw2::SetDisplayMode: the engine asks for 640x480x16 with a refresh
+ * rate and flags today's DirectDraw refuses (E_NOTIMPL, which it reports as
+ * DDERR_UNSUPPORTED: "Failed to initalize video device"). Asked again with
+ * the defaults. */
+static HRESULT WINAPI setmode2(void* dd, DWORD w, DWORD h, DWORD bpp, DWORD hz, DWORD flags) {
+    HRESULT hr = g_setmode2(dd, w, h, bpp, hz, flags);
+    wd_print("[ddraw] SetDisplayMode(%lu, %lu, %lu, %lu Hz, flags %lX): %08lX\n", w, h, bpp, hz, flags, hr);
+    if (hr && (hz || flags)) {
+        HRESULT hr2 = g_setmode2(dd, w, h, bpp, 0, 0);
+        wd_print("[ddraw] SetDisplayMode(%lu, %lu, %lu, %lu Hz, flags %lX): %08lX; with 0, 0: %08lX\n",
+                 w, h, bpp, hz, flags, hr, hr2);
+        hr = hr2;
+    }
+    if (hr && bpp == 16 && g_mode32) {     /* --mode32 (an experiment): the mode at 32 bpp */
+        hr = g_setmode2(dd, w, h, 32, 0, 0);
+        wd_print("[ddraw] SetDisplayMode at 32 bpp instead: %08lX\n", hr);
+    }
+    return hr;
+}
+
+static void shim_DirectDrawCreate(void) {
+    uint32_t out = ARG(1);
+    native32_shim("DirectDrawCreate")();
+    wd_print("[host] DirectDrawCreate: %08X\n", g_eax);
+    if (g_eax || !out || !MEM32(out)) return;
+    void* dd = (void*)(uintptr_t)MEM32(out);
+    if (!g_setmode2) {                      /* IDirectDraw2's vtable is shared: patch it once */
+        static const GUID iid_dd2 = { 0xB3A6F3E0, 0x2B43, 0x11CF, { 0xA2, 0xDE, 0x00, 0xAA, 0x00, 0xB9, 0x33, 0x56 } };
+        void** dd2 = NULL;
+        typedef HRESULT (WINAPI *qi_t)(void*, const GUID*, void**);
+        if (((qi_t)(*(void***)dd)[0])(dd, &iid_dd2, (void**)&dd2) == 0 && dd2) {
+            void** slot = &(*(void***)dd2)[21];
+            DWORD old;
+            g_setmode2 = (setmode2_t)*slot;
+            VirtualProtect(slot, 4, PAGE_READWRITE, &old);
+            *slot = (void*)setmode2;
+            VirtualProtect(slot, 4, old, &old);
+            ((ULONG (WINAPI *)(void*))(*(void***)dd2)[2])(dd2);
+        }
+    }
+    d3d6_attach(dd);
+}
+
+/* The settings are read from HKCU and HKLM\SOFTWARE\Zipper\RECOIL\1.0, and
+ * not at all unless both open; the HKLM key is the installer's. There is no
+ * installer here (and no admin): HKLM's key is HKCU's. */
+#define RECOIL_KEY "SOFTWARE\\Zipper\\RECOIL\\1.0"
+static void shim_RegOpenKeyExA(void) {
+    HKEY root = (HKEY)(uintptr_t)ARG(0);
+    const char* sub = (const char*)(uintptr_t)ARG(1);
+    PHKEY out = (PHKEY)(uintptr_t)ARG(4);
+    if (root == HKEY_LOCAL_MACHINE && sub && !_stricmp(sub, RECOIL_KEY)) {
+        RET(RegCreateKeyExA(HKEY_CURRENT_USER, RECOIL_KEY, 0, NULL, 0, KEY_ALL_ACCESS, NULL, out, NULL), 5);
+        return;
+    }
+    RET(RegOpenKeyExA(root, sub, ARG(2), ARG(3), out), 5);
+}
+
+static void shim_RegCreateKeyExA(void) {
+    HKEY root = (HKEY)(uintptr_t)ARG(0);
+    const char* sub = (const char*)(uintptr_t)ARG(1);
+    if (root == HKEY_LOCAL_MACHINE && sub && !_stricmp(sub, RECOIL_KEY)) root = HKEY_CURRENT_USER;
+    RET(RegCreateKeyExA(root, sub, ARG(2), (LPSTR)(uintptr_t)ARG(3), ARG(4), ARG(5),
+                        (LPSECURITY_ATTRIBUTES)(uintptr_t)ARG(6), (PHKEY)(uintptr_t)ARG(7),
+                        (LPDWORD)(uintptr_t)ARG(8)), 9);
+}
+
 static native32_shim_t g_shims[] = {
+    { "RegOpenKeyExA", shim_RegOpenKeyExA },
+    { "RegCreateKeyExA", shim_RegCreateKeyExA },
+    { "DirectDrawCreate", shim_DirectDrawCreate },
     { "freopen", shim_freopen },
     { "CloseHandle", shim_CloseHandle },
     { "GetLogicalDriveStringsA", shim_GetLogicalDriveStringsA },
@@ -208,15 +288,51 @@ static native32_shim_t g_shims[] = {
 /* The movies are Indeo 5 (IV50), as in MechWarrior 3. The game ships the
  * codec, Ir50_32.dll, and its installer registered it; Windows no longer
  * does. Install it for this process only, so ICLocate finds it. */
+/* --set NAME=N: one of the game's settings (HKCU\SOFTWARE\Zipper\RECOIL\1.0,
+ * which its Options menu writes), as a DWORD, before it starts: FullScreen=0
+ * is a window, HWCardFlag=1 the Direct3D card. */
+static void set_option(const char* s) {
+    char name[64];
+    const char* eq = strchr(s, '=');
+    HKEY k;
+    if (!eq || eq - s >= (int)sizeof name) return;
+    memcpy(name, s, eq - s);
+    name[eq - s] = 0;
+    DWORD v = strtoul(eq + 1, NULL, 0);
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, "SOFTWARE\\Zipper\\RECOIL\\1.0", 0, NULL, 0, KEY_SET_VALUE, NULL, &k,
+                        NULL) == ERROR_SUCCESS) {
+        RegSetValueExA(k, name, 0, REG_DWORD, (const BYTE*)&v, sizeof v);
+        RegCloseKey(k);
+    }
+}
+
+/* A function driver never gets DRV_LOAD/DRV_ENABLE from ICInstall, and
+ * Ir50_32 faults in its first query without them: they go to it once, first,
+ * with a driver handle it accepts (MechWarrior 3's host, after POD's indeo.c). */
+static DRIVERPROC g_ir50;
+static LRESULT CALLBACK ir50_proc(DWORD_PTR id, HDRVR drv, UINT msg, LPARAM l1, LPARAM l2) {
+    static LONG loaded;
+    if (!InterlockedExchange(&loaded, 1)) {
+        g_ir50(0, (HDRVR)1, DRV_LOAD, 0, 0);
+        g_ir50(0, (HDRVR)1, DRV_ENABLE, 0, 0);
+    }
+    if (msg == DRV_LOAD || msg == DRV_ENABLE || msg == DRV_DISABLE || msg == DRV_FREE) return 1;
+    /* VfW sends a function driver ICM_GETINFO with id 0 and no DRV_OPEN
+     * first; the codec reads its instance through that 0 (the read of 0x8
+     * in ICLocate). Such a message gets an instance opened once (POD). */
+    if (!id && msg >= DRV_USER) {
+        static DWORD_PTR shared;
+        static ICOPEN open = { sizeof open, ICTYPE_VIDEO, mmioFOURCC('I', 'V', '5', '0'), 0, ICMODE_QUERY };
+        if (!shared) shared = (DWORD_PTR)g_ir50(0, (HDRVR)1, DRV_OPEN, 0, (LPARAM)&open);
+        id = shared;
+    }
+    return g_ir50(id, drv ? drv : (HDRVR)1, msg, l1, l2);
+}
+
 static void install_indeo(void) {
     HMODULE ir50 = LoadLibraryA("Ir50_32.dll");
-    FARPROC proc = ir50 ? GetProcAddress(ir50, "DriverProc") : NULL;
-    /* A function driver never gets DRV_LOAD/DRV_ENABLE from ICInstall, and
-     * Ir50_32 faults in its first ICLocate query without them (MechWarrior
-     * 3's finding, POD's indeo.c). */
-    typedef LRESULT (WINAPI *drvproc_t)(DWORD_PTR, HDRVR, UINT, LPARAM, LPARAM);
-    if (proc) { ((drvproc_t)proc)(0, 0, DRV_LOAD, 0, 0); ((drvproc_t)proc)(0, 0, DRV_ENABLE, 0, 0); }
-    if (!proc || !ICInstall(ICTYPE_VIDEO, mmioFOURCC('I', 'V', '5', '0'), (LPARAM)proc, NULL, ICINSTALL_FUNCTION))
+    g_ir50 = ir50 ? (DRIVERPROC)GetProcAddress(ir50, "DriverProc") : NULL;
+    if (!g_ir50 || !ICInstall(ICTYPE_VIDEO, mmioFOURCC('I', 'V', '5', '0'), (LPARAM)ir50_proc, NULL, ICINSTALL_FUNCTION))
         fprintf(stderr, "  warning: Indeo 5 codec not installed, the movies will not play\n");
 }
 
@@ -303,6 +419,11 @@ static DWORD WINAPI shot_thread(LPVOID unused) {
     for (int i = 0; i < g_shots; i++) {
         DWORD at = t0 + g_shot_s[i] * 1000, now = GetTickCount();
         if (at > now) Sleep(at - now);
+        if (gpu3d_ready() && d3d6_frames()) {      /* the frame gpu3d drew */
+            wd_print("[shot] %s (%ld frames)\n", g_shot_file[i], d3d6_frames());
+            gpu3d_shot(g_shot_file[i]);
+            continue;
+        }
         InterlockedExchange(&g_shot_due, i);
         for (int k = 0; k < 150 && g_shot_due >= 0; k++) Sleep(20);
         if (InterlockedExchange(&g_shot_due, -1) >= 0) {
@@ -319,7 +440,7 @@ static DWORD WINAPI shot_thread(LPVOID unused) {
  * end's Game/Options menus: Start is 104) as window messages. Posted, never
  * SendInput: under --headless the window is on a desktop of its own. Times
  * count from entering the game. */
-enum { IN_KEY, IN_CLICK, IN_COMMAND };
+enum { IN_KEY, IN_CLICK, IN_COMMAND, IN_ACTIVATE };
 static struct { DWORD at, hold; int kind, dik, x, y; } g_input[64];
 static int g_ninput;
 
@@ -354,6 +475,14 @@ static DWORD WINAPI input_thread(LPVOID unused) {
             wd_print("[key] DIK 0x%02X held %lu ms at %lu ms\n", g_input[i].dik, g_input[i].hold, GetTickCount() - t0);
         } else if (!w) {
             wd_print("[input] no window at %lu ms\n", GetTickCount() - t0);
+        } else if (g_input[i].kind == IN_ACTIVATE) {
+            /* The engine runs only while it is the active app, and pauses
+             * in WaitMessage otherwise: bring its window back and say so. */
+            ShowWindow(w, SW_RESTORE);
+            SetForegroundWindow(w);
+            PostMessageA(w, WM_ACTIVATEAPP, TRUE, 0);
+            PostMessageA(w, WM_ACTIVATE, WA_ACTIVE, 0);
+            wd_print("[activate] %p at %lu ms\n", (void*)w, GetTickCount() - t0);
         } else if (g_input[i].kind == IN_COMMAND) {
             PostMessageA(w, WM_COMMAND, MAKEWPARAM(g_input[i].x, 0), 0);
             wd_print("[command] %d to %p at %lu ms\n", g_input[i].x, (void*)w, GetTickCount() - t0);
@@ -390,7 +519,17 @@ static int add_input(const char* s, int kind) {
 
 /* ------------------------------------------------------------ reports */
 
-recomp_func_t recomp_lookup_manual(uint32_t va) { (void)va; return NULL; }
+/* The guest's call of IDirectDraw2::SetDisplayMode, wherever its vtable
+ * pointer came from: setmode2() with the guest's arguments (stdcall, 6). */
+static void hook_setmode2(void) {
+    HRESULT hr = setmode2((void*)(uintptr_t)ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5));
+    RET((uint32_t)hr, 6);
+}
+
+recomp_func_t recomp_lookup_manual(uint32_t va) {
+    if (va && va == (uint32_t)(uintptr_t)g_setmode2) return hook_setmode2;
+    return NULL;
+}
 
 /* Added after native32's own handler, so callbacks are resolved first and
  * only real faults get here. */
@@ -491,6 +630,9 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[i], "--headless") && (rc = native32_headless()) >= 0) return rc;
     }
     g_headless = GetEnvironmentVariableA("NATIVE32_HEADLESS", NULL, 0) != 0;
+    /* A console this host was started in stays out of the way: in front, it
+     * takes the active app away from the game, which then pauses. */
+    if (GetConsoleWindow()) ShowWindow(GetConsoleWindow(), SW_MINIMIZE);
     /* A handle of its own for the log: the run loses stderr's (wd_print). */
     DuplicateHandle(GetCurrentProcess(), GetStdHandle(STD_ERROR_HANDLE), GetCurrentProcess(), &g_wd_err, 0, FALSE,
                     DUPLICATE_SAME_ACCESS);
@@ -509,6 +651,16 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--click") && i + 1 < argc && add_input(argv[++i], IN_CLICK)) ;
         else if (!strcmp(argv[i], "--command") && i + 1 < argc && add_input(argv[++i], IN_COMMAND)) ;
         else if (!strcmp(argv[i], "--native-trace")) native32_trace_native = 1;
+        else if (!strcmp(argv[i], "--d3d6-log")) g_d3d6.log = 1;
+        else if (!strcmp(argv[i], "--classic")) g_d3d6.gpu = 0;   /* the real Direct3D draws; gpu3d presents */
+        else if (!strcmp(argv[i], "--set") && i + 1 < argc) set_option(argv[++i]);
+        else if (!strcmp(argv[i], "--mode32")) g_mode32 = 1;
+        else if (!strcmp(argv[i], "--activate") && i + 1 < argc) {
+            char s[32];
+            _snprintf(s, sizeof s - 1, "0@%s", argv[++i]);
+            s[sizeof s - 1] = 0;
+            add_input(s, IN_ACTIVATE);
+        }
         else if (!strcmp(argv[i], "--callbacks")) native32_trace_callbacks = 1;
         else {
             printf("usage: recoil [--run] [--headless] [--game DIR] [--watchdog S] [--shot S FILE.bmp]\n"

@@ -44,6 +44,9 @@ target_compile_definitions(recoil PRIVATE RECOMP_RETADDR=0u _CRT_SECURE_NO_WARNI
 target_link_options(recoil PRIVATE /BASE:0x60000000 /FIXED:NO /DYNAMICBASE:NO
                                    /NXCOMPAT /LARGEADDRESSAWARE /STACK:0x1000000 /MANIFESTUAC:NO)
 set_source_files_properties(src/runtime/host.c PROPERTIES COMPILE_OPTIONS "/W3")
+# Direct3D 6 on Direct3D 11 (pcrecomp gpu3d/d3d6): WARP on a VM, any GPU.
+include(${PCRECOMP}/cmake/pcrecomp_gpu3d.cmake)
+pcrecomp_gpu3d(recoil)
 target_link_libraries(recoil PRIVATE user32 gdi32 kernel32 advapi32 vfw32 winmm ole32)
 
 option(RECOIL_TRACE "record a ring buffer of lifted function entries" OFF)
