@@ -410,6 +410,9 @@ static void on_present(void* surf, int version) {
 /* No frame presented (a dialog, the GDI front end): the desktop's pixels,
  * which are this process's own under --headless. */
 static void gdi_shot(const char* file) {
+    /* Never under --headless: on the hidden desktop this reads the physical
+     * screen (the user's own windows). */
+    if (g_headless) { printf("[shot] no frame presented; GDI shots are off under --headless\n"); return; }
     HDC scr = GetDC(NULL), dc = CreateCompatibleDC(scr);
     int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
     BITMAPINFOHEADER bh = { sizeof bh, w, h, 1, 24, BI_RGB };
