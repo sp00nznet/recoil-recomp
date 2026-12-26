@@ -58,7 +58,7 @@ static void mix(void* b) {
     LONG vol = 0;
     if (((getfmt_t)VT(b, 5))(b, &f, sizeof f, &got) != S_OK || f.wFormatTag != WAVE_FORMAT_PCM ||
         (f.wBitsPerSample != 8 && f.wBitsPerSample != 16) || !f.nChannels || !f.nSamplesPerSec) return;
-    ((getvol_t)VT(b, 7))(b, &vol);           /* hundredths of a dB, 0 loudest */
+    ((getvol_t)VT(b, 6))(b, &vol);           /* hundredths of a dB, 0 loudest */
     double gain = pow(10.0, vol / 2000.0);
     if (((lock_t)VT(b, 11))(b, 0, 0, &p1, &n1, &p2, &n2, 2 /* DSBLOCK_ENTIREBUFFER */) != S_OK) return;
     int frame = f.nChannels * f.wBitsPerSample / 8;
